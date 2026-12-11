@@ -1,4 +1,5 @@
 @testitem "Backend detection and preferences" begin
+    using Logging
     Prefs = OarOCR.Preferences
 
     @test OarOCR.VALID_BACKENDS == ("auto", "metal", "cuda", "cpu")
@@ -11,10 +12,10 @@
     prev_pref = Prefs.load_preference(OarOCR, "backend", "auto")
     try
         for b in ("cpu", "metal", "cuda")
-            @test set_backend!(b) == b
+            @test (@test_logs (:info, "OarOCR backend preference set to $(b).") set_backend!(b)) == b
             @test OarOCR.detect_backend() == b
         end
-        @test set_backend!("auto") == "auto"
+        @test (@test_logs (:info, "OarOCR backend preference set to auto.") set_backend!("auto")) == "auto"
         @test OarOCR.detect_backend() in ("metal", "cuda", "cpu")
     finally
         if had_pref

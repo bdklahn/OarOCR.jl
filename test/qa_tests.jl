@@ -1,6 +1,6 @@
 @testitem "Code quality (Aqua.jl)" begin
     using Aqua
-    Aqua.test_all(OarOCR; deps_compat = (check_extras = (; ignore = [:Test]),))
+    Aqua.test_all(OarOCR)
 end
 
 @testitem "Code linting (JET.jl)" begin
