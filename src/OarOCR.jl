@@ -1,7 +1,7 @@
 module OarOCR
 
 using Pidfile: mkpidlock
-using Preferences: @load_preference, @set_preferences!
+using Preferences: Preferences, @load_preference, @set_preferences!
 using RustToolChain
 using Scratch: @get_scratch!
 

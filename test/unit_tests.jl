@@ -1,5 +1,5 @@
 @testitem "Backend detection and preferences" begin
-    using Preferences
+    Prefs = OarOCR.Preferences
 
     @test OarOCR.VALID_BACKENDS == ("auto", "metal", "cuda", "cpu")
     @test OarOCR.detect_backend() in ("metal", "cuda", "cpu")
@@ -7,8 +7,8 @@
     @test_throws ArgumentError set_backend!("invalid")
     @test_throws ArgumentError set_backend!("")
 
-    had_pref = Preferences.has_preference(OarOCR, "backend")
-    prev_pref = Preferences.load_preference(OarOCR, "backend", "auto")
+    had_pref = Prefs.has_preference(OarOCR, "backend")
+    prev_pref = Prefs.load_preference(OarOCR, "backend", "auto")
     try
         for b in ("cpu", "metal", "cuda")
             @test set_backend!(b) == b
@@ -18,9 +18,9 @@
         @test OarOCR.detect_backend() in ("metal", "cuda", "cpu")
     finally
         if had_pref
-            Preferences.set_preferences!(OarOCR, "backend" => prev_pref; force = true)
+            Prefs.set_preferences!(OarOCR, "backend" => prev_pref; force = true)
         else
-            Preferences.delete_preferences!(OarOCR, "backend"; force = true)
+            Prefs.delete_preferences!(OarOCR, "backend"; force = true)
         end
     end
 end
