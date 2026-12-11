@@ -26,6 +26,11 @@ json_struct = structure("report.pdf"; pages = "1", format = "json")
 
 # Batch-process a directory of PDFs/images into an output folder (loads weights once)
 parse_doc("papers_dir/"; output = "parsed_out/")
+
+# Batch-process multiple files into a Vector{String} (one per input, weights loaded once)
+docs = ocr_batch(structure, ["a.pdf", "b.png"]; format = "markdown")
+
+# Supported input extensions (`OarOCR.INPUT_EXTENSIONS`); subprocess failures throw `OarOCRError`
 ```
 
 ## Backends

@@ -7,6 +7,39 @@ using Scratch: @get_scratch!
 
 export oar_bin, oar_cmd, prewarm!, set_backend!
 export parse_doc, indra, structure
+export OarOCRError, ocr_batch
+public INPUT_EXTENSIONS
+
+"""
+    OarOCRError(message::String, exitcode::Int)
+
+Exception thrown when the `oar` subprocess exits non-zero. `message` holds captured stderr.
+"""
+struct OarOCRError <: Exception
+    message::String
+    exitcode::Int
+end
+
+Base.showerror(io::IO, err::OarOCRError) =
+    err.exitcode == 0 ?
+        print(io, "OarOCRError: ", err.message) :
+        print(io, "OarOCRError (exit ", err.exitcode, "): ", err.message)
+
+# Run `cmd`, returning stdout; throw `OarOCRError` (with stderr) on non-zero exit or signal.
+function _run_capture(cmd::Cmd)::String
+    out = IOBuffer()
+    err = IOBuffer()
+    proc = run(pipeline(ignorestatus(cmd); stdout = out, stderr = err))
+    if !success(proc)
+        msg = strip(String(take!(err)))
+        if proc.termsignal != 0
+            sig = "killed by signal $(proc.termsignal)"
+            msg = isempty(msg) ? sig : "$msg ($sig)"
+        end
+        throw(OarOCRError(msg, proc.exitcode))
+    end
+    return String(take!(out))
+end
 
 const OAR_VERSION = "0.11.2"
 const MIN_RUST_VERSION = v"1.95.0"
@@ -164,6 +197,60 @@ function oar_cmd(args; backend::AbstractString = detect_backend())::Cmd
     return addenv(`$exe $args`, "OAR_HOME" => isempty(oar_home) ? cache : oar_home)
 end
 
+"""
+    ocr_batch(fn, paths; format = "markdown", kwargs...) -> Vector{String}
+
+Run one `oar` invocation (`fn` is [`parse_doc`](@ref), [`indra`](@ref) or [`structure`](@ref))
+over many `paths`, loading model weights once, and return one Markdown/text string per path.
+
+Inputs are staged under unique numeric names in a temporary directory (so equal file stems in
+different directories cannot collide), and `oar`'s output files are mapped back to their inputs:
+`<n>.md` for an image, `<n>_p<page>.md` for each PDF page (joined in page order with a blank
+line). `format = "json"` is not supported (per-page JSON files cannot be merged); throws
+`OarOCRError` if `oar` fails or produces no output for an input.
+"""
+function ocr_batch(
+    fn,
+    paths::AbstractVector{<:AbstractString};
+    format::AbstractString = "markdown",
+    kwargs...,
+)::Vector{String}
+    format in ("markdown", "text") ||
+        throw(ArgumentError("ocr_batch supports format \"markdown\" or \"text\", got $(repr(format))"))
+    isempty(paths) && return String[]
+    return mktempdir() do tmp
+        indir = joinpath(tmp, "in")
+        outdir = joinpath(tmp, "out")
+        mkpath(indir)
+        staged = String[]
+        for (i, p) in enumerate(paths)
+            isfile(p) || throw(ArgumentError("input file does not exist: $p"))
+            dst = joinpath(indir, string(i, lowercase(splitext(p)[2])))
+            try
+                symlink(abspath(p), dst)
+            catch
+                cp(p, dst)
+            end
+            push!(staged, dst)
+        end
+        fn(staged; format, output = outdir, kwargs...)
+        pages = [Pair{Int,String}[] for _ in paths]
+        isdir(outdir) || throw(OarOCRError("oar wrote no output directory", 0))
+        for f in readdir(outdir)
+            m = match(r"^(\d+)(?:_p(\d+))?\.[A-Za-z0-9]+$", f)
+            m === nothing && continue
+            i = parse(Int, m.captures[1]::SubString{String})
+            1 <= i <= length(paths) || continue
+            page = m.captures[2] === nothing ? 0 : parse(Int, m.captures[2]::SubString{String})
+            push!(pages[i], page => read(joinpath(outdir, f), String))
+        end
+        return map(enumerate(paths)) do (i, p)
+            isempty(pages[i]) && throw(OarOCRError("oar produced no output for $p", 0))
+            join((strip(t) for (_, t) in sort!(pages[i]; by = first)), "\n\n")
+        end
+    end
+end
+
 function _push_common!(args::Vector{String}; pages, dpi, format, device, output = nothing)
     pages !== nothing  && append!(args, ["--pages", string(pages)])
     dpi !== nothing    && append!(args, ["--dpi", string(dpi)])
@@ -208,9 +295,11 @@ function _collect_inputs(paths::AbstractVector{<:AbstractString}; recursive::Boo
     return files
 end
 
+const DEFAULT_PARSE_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
+
 function _parse_args(
     path::Union{AbstractString,AbstractVector{<:AbstractString}};
-    model::Union{Nothing,AbstractString} = nothing,
+    model::Union{Nothing,AbstractString} = DEFAULT_PARSE_MODEL,
     pages::Union{Nothing,AbstractString} = nothing,
     dpi::Int = 144,
     format::AbstractString = "markdown",
@@ -227,7 +316,7 @@ function _parse_args(
 end
 
 """
-    parse_doc(path; model = nothing, pages = nothing, dpi = 144, format = "markdown",
+    parse_doc(path; model = "PaddlePaddle/PaddleOCR-VL-1.8", pages = nothing, dpi = 144, format = "markdown",
               device = "auto", source = "huggingface", output = nothing,
               recursive = false, backend = detect_backend()) -> String
 
@@ -241,7 +330,7 @@ instead of printing to stdout. On Apple Silicon with `backend == "metal"`,
 """
 function parse_doc(
     path::Union{AbstractString,AbstractVector{<:AbstractString}};
-    model::Union{Nothing,AbstractString} = nothing,
+    model::Union{Nothing,AbstractString} = DEFAULT_PARSE_MODEL,
     pages::Union{Nothing,AbstractString} = nothing,
     dpi::Int = 144,
     format::AbstractString = "markdown",
@@ -252,7 +341,7 @@ function parse_doc(
     backend::AbstractString = detect_backend(),
 )::String
     args = _parse_args(path; model, pages, dpi, format, device, source, output, recursive)
-    return read(oar_cmd(args; backend), String)
+    return _run_capture(oar_cmd(args; backend))
 end
 
 function _indra_args(
@@ -299,7 +388,7 @@ function indra(
     backend::AbstractString = detect_backend(),
 )::String
     args = _indra_args(path; pages, dpi, format, math, device, workers, output, recursive)
-    return read(oar_cmd(args; backend), String)
+    return _run_capture(oar_cmd(args; backend))
 end
 
 function _structure_args(
@@ -340,7 +429,7 @@ function structure(
     backend::AbstractString = detect_backend(),
 )::String
     args = _structure_args(path; pages, dpi, format, device, output, recursive)
-    return read(oar_cmd(args; backend), String)
+    return _run_capture(oar_cmd(args; backend))
 end
 
 end # module
